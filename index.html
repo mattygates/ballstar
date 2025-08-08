@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Raven Flick Game</title>
+<style>
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 70vh;
+    border: 1px solid #999;
+    touch-action: none;
+    background: #cce0ff;
+  }
+  .hud {
+    font: 16px system-ui, -apple-system, sans-serif;
+    padding: 8px 12px;
+    color: #222;
+  }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="hud" id="hud">Score: 0 | Throws left: 10</div>
+<script>
+// ===== Canvas setup =====
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// Create restart button dynamically
+const restartBtn = document.createElement('button');
+restartBtn.textContent = "Restart Game";
+restartBtn.style.display = "none";
+restartBtn.style.margin = "8px";
+restartBtn.style.padding = "6px 12px";
+restartBtn.style.fontSize = "16px";
+document.body.insertBefore(restartBtn, canvas.nextSibling);
+
+restartBtn.addEventListener('click', () => {
+  restartGame();
+});
+
+function resizeCanvas() {
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  canvas.width = Math.round(canvas.clientWidth * dpr);
+  canvas.height = Math.round(canvas.clientHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', () => {
+  resizeCanvas();
+  launchLineX = canvas.clientWidth * 0.33;
+});
+resizeCanvas();
+
+// ===== HUD / game state =====
+let score = 0;
+let throwsLeft = 10;
+const hud = document.getElementById('hud');
+function updateHUD() {
+  hud.textContent = `Score: ${score} | Throws left: ${throwsLeft}`;
+}
+updateHUD();
+
+let inFlight = false;
+let resolved = false;
+
+// ===== Launch line & ball =====
+let launchLineX = canvas.clientWidth * 0.33;
+const ball = { x: 80, y: canvas.clientHeight / 2, r: 20, vx: 0, vy: 0, color: '#2d6cdf', active: true };
+let dragging = false;
+let dragOffsetX = 0, dragOffsetY = 0;
+const trail = [];
+const TRAIL_MS = 120;
+
+// Physics
+const gravity = 0.35;
+const friction = 0.995;
+const restitution = 0.84;
+const floorFriction = 0.985;
+
+// ===== Target =====
+const target = { x: canvas.clientWidth - 100, y: 100, w: 50, h: 40, alive: true, opacity: 1, starTimer: 0 };
+
+// Image with fallback
+let ravenImg = new Image();
+ravenImg.crossOrigin = "anonymous";
+ravenImg.onload = () => {
+  randomTargetPosition();
+  requestAnimationFrame(step);
+};
+ravenImg.onerror = () => {
+  console.warn("Raven image failed to load. Using fallback shape.");
+  ravenImg = null;
+  randomTargetPosition();
+  requestAnimationFrame(step);
+};
+ravenImg.src = "https://cdn.pixabay.com/photo/2017/01/31/21/23/raven-2028955_1280.png";
+
+function randomTargetPosition() {
+  target.x = canvas.clientWidth - 100;
+  target.y = 50 + Math.random() * (canvas.clientHeight - 150);
+  target.opacity = 1;
+  target.alive = true;
+  target.starTimer = 0;
+}
+
+// ===== Drawing helpers =====
+function drawStar(cx, cy, spikes, outerR, innerR, rotation = 0) {
+  let rot = Math.PI / 2 * 3 + rotation;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - outerR);
+  for (let i = 0; i < spikes; i++) {
+    ctx.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+    rot += Math.PI / spikes;
+    ctx.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+    rot += Math.PI / spikes;
+  }
+  ctx.closePath();
+}
+
+function drawGameOver() {
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+  ctx.fillStyle = "white";
+  ctx.font = "28px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(`Game Over! Final score: ${score}`, canvas.clientWidth / 2, canvas.clientHeight / 2 - 10);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+
+  ctx.strokeStyle = '#ff0000';
+  ctx.beginPath();
+  ctx.moveTo(launchLineX, 0);
+  ctx.lineTo(launchLineX, canvas.clientHeight);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+  ctx.fillStyle = ball.color;
+  ctx.fill();
+
+  ctx.globalAlpha = target.opacity;
+  const cx = target.x + target.w / 2;
+  const cy = target.y + target.h / 2;
+
+  if (target.starTimer > 0) {
+    const t = target.starTimer;
+    const spin = (20 - t) * 0.25;
+    const outer = Math.max(target.w, target.h) * 0.6;
+    const inner = outer * 0.45;
+    ctx.fillStyle = '#ffd54a';
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 2;
+    drawStar(cx, cy, 5, outer, inner, spin);
+    ctx.fill();
+    ctx.stroke();
+  } else if (target.alive) {
+    if (ravenImg) {
+      ctx.drawImage(ravenImg, target.x, target.y, target.w, target.h);
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx, cy, target.w / 2, 0, Math.PI * 2);
+      ctx.fillStyle = "black";
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  if (throwsLeft <= 0) {
+    drawGameOver();
+  }
+}
+
+// ===== Game loop =====
+let floorSettleFrames = 0;
+let airStallFrames = 0;
+const SPEED_EPS = 0.10;
+const FLOOR_VY_EPS = 0.6;
+const FLOOR_SETTLE_FRAMES = 28;
+const AIR_STALL_FRAMES = 45;
+
+function step() {
+  if (!dragging && ball.active && inFlight) {
+    ball.vy += gravity;
+    ball.vx *= friction;
+    ball.vy *= friction;
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+
+    if (ball.x + ball.r > W) { ball.x = W - ball.r; ball.vx = -ball.vx * restitution; }
+    if (ball.x - ball.r < 0) { ball.x = ball.r;     ball.vx = -ball.vx * restitution; }
+    if (ball.y + ball.r > H) {
+      ball.y = H - ball.r;
+      ball.vy = -ball.vy * restitution;
+      ball.vx *= floorFriction;
+      if (Math.abs(ball.vy) > FLOOR_VY_EPS) floorSettleFrames = 0;
+    }
+    if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = -ball.vy * restitution; }
+
+    if (!resolved && target.alive &&
+        ball.x + ball.r > target.x &&
+        ball.x - ball.r < target.x + target.w &&
+        ball.y + ball.r > target.y &&
+        ball.y - ball.r < target.y + target.h) {
+      onHit();
+    }
+
+    const onFloor = ball.y + ball.r >= H - 1;
+    const speed = Math.hypot(ball.vx, ball.vy);
+
+    if (onFloor) {
+      if (Math.abs(ball.vx) < SPEED_EPS && Math.abs(ball.vy) < FLOOR_VY_EPS) {
+        floorSettleFrames++;
+      } else {
+        floorSettleFrames = 0;
+      }
+      airStallFrames = 0;
+    } else {
+      if (speed < SPEED_EPS) airStallFrames++; else airStallFrames = 0;
+      floorSettleFrames = 0;
+    }
+
+    if (!resolved && (floorSettleFrames >= FLOOR_SETTLE_FRAMES || airStallFrames >= AIR_STALL_FRAMES)) {
+      onMiss();
+    }
+  }
+
+  if (target.starTimer > 0) {
+    target.starTimer--;
+    if (target.starTimer === 0 && resolved) {
+      startNextOrEnd();
+    }
+  }
+
+  draw();
+  requestAnimationFrame(step);
+}
+
+// ===== Outcomes =====
+function onHit() {
+  resolved = true;
+  score += 10;
+  updateHUD();
+  target.alive = false;
+  target.starTimer = 20;
+  inFlight = false;
+  ball.vx = ball.vy = 0;
+  floorSettleFrames = 0;
+  airStallFrames = 0;
+}
+
+function onMiss() {
+  resolved = true;
+  score -= 10;
+  updateHUD();
+  inFlight = false;
+  floorSettleFrames = 0;
+  airStallFrames = 0;
+  setTimeout(startNextOrEnd, 500);
+}
+
+function startNextOrEnd() {
+  if (throwsLeft <= 0) {
+    restartBtn.style.display = "inline-block";
+    return;
+  }
+  resetBall();
+  randomTargetPosition();
+}
+
+function resetBall() {
+  ball.x = 80;
+  ball.y = canvas.clientHeight / 2;
+  ball.vx = ball.vy = 0;
+  ball.active = true;
+  dragging = false;
+  inFlight = false;
+  resolved = false;
+  floorSettleFrames = 0;
+  airStallFrames = 0;
+}
+
+// ===== Restart Game =====
+function restartGame() {
+  score = 0;
+  throwsLeft = 10;
+  updateHUD();
+  restartBtn.style.display = "none";
+  resetBall();
+  randomTargetPosition();
+}
+
+// ===== Pointer input =====
+function getCanvasPos(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: clientX - rect.left, y: clientY - rect.top };
+}
+function withinBall(p) {
+  return Math.hypot(p.x - ball.x, p.y - ball.y) <= ball.r;
+}
+function pushTrail(p) {
+  const now = performance.now();
+  trail.push({ x: p.x, y: p.y, t: now });
+  while (trail.length && (now - trail[0].t) > 250) trail.shift();
+}
+function estimateVelocity() {
+  const now = performance.now();
+  let older = trail[0];
+  for (let i = trail.length - 1; i >= 0; i--) {
+    if (now - trail[i].t >= TRAIL_MS) { older = trail[i]; break; }
+    older = trail[0];
+  }
+  const recent = trail[trail.length - 1] || older;
+  const dt = Math.max(1, recent.t - older.t);
+  const vx = (recent.x - older.x) / (dt / 16.67);
+  const vy = (recent.y - older.y) / (dt / 16.67);
+  return { vx, vy };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  if (inFlight || throwsLeft <= 0) return;
+  const p = getCanvasPos(e.clientX, e.clientY);
+  if (withinBall(p) && ball.active) {
+    dragging = true;
+    ball.vx = ball.vy = 0;
+    dragOffsetX = p.x - ball.x;
+    dragOffsetY = p.y - ball.y;
+    trail.length = 0;
+    pushTrail(p);
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  e.preventDefault();
+  const p = getCanvasPos(e.clientX, e.clientY);
+  if (p.x > launchLineX - ball.r) p.x = launchLineX - ball.r;
+  ball.x = p.x - dragOffsetX;
+  ball.y = p.y - dragOffsetY;
+  ball.x = Math.max(ball.r, Math.min(canvas.clientWidth - ball.r, ball.x));
+  ball.y = Math.max(ball.r, Math.min(canvas.clientHeight - ball.r, ball.y));
+  pushTrail({ x: ball.x, y: ball.y });
+}, { passive: false });
+
+function endDrag() {
+  if (!dragging) return;
+  dragging = false;
+  const { vx, vy } = estimateVelocity();
+  ball.vx = vx * 0.6;
+  ball.vy = vy * 0.6;
+  inFlight = true;
+  resolved = false;
+  throwsLeft = Math.max(0, throwsLeft - 1);
+  updateHUD();
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+</script>
+</body>
+</html>
+
+
+</body>
+</html>
